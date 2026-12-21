@@ -1,7 +1,0 @@
-[package]
-name = "noteapp"
-version = "0.1.0"
-edition = "2021"
-
-[dependencies]
-noteapp-core = { path = "../noteapp-core" }
