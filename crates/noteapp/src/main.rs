@@ -137,19 +137,27 @@ impl eframe::App for KnobApp {
                 }
             });
 
-        // Panel central: editor
+               // Panel central: editor
         egui::CentralPanel::default().show(ctx, |ui| {
             if self.selected.is_some() {
                 ui.label("Título");
-                ui.text_edit_singleline(&mut self.title_input);
+                let title_changed = ui.text_edit_singleline(&mut self.title_input).changed();
 
                 ui.add_space(8.0);
                 ui.label("Contenido");
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.body_input)
-                        .desired_rows(20)
-                        .desired_width(f32::INFINITY),
-                );
+                let body_changed = ui
+                    .add(
+                        egui::TextEdit::multiline(&mut self.body_input)
+                            .desired_width(f32::INFINITY)
+                            .min_size(egui::vec2(ui.available_width(), ui.available_height())),
+                    )
+                    .changed();
+
+                // Autosave: cada vez que escribes, se aplica y se guarda
+                if title_changed || body_changed {
+                    self.apply_inputs_to_selected();
+                    self.save_vault();
+                }
             } else {
                 ui.label("Crea una nota o selecciona una de la lista.");
             }
