@@ -1,10 +1,30 @@
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
 use noteapp_core::document::Document;
 use noteapp_core::vault::Vault;
 
-const VAULT_PATH: &str = "vault.knob";
+fn vault_path() -> PathBuf {
+    // En Windows usa %APPDATA%\Knob\vault.knob
+    if let Some(mut dir) = std::env::var_os("APPDATA").map(PathBuf::from) {
+        dir.push("Knob");
+        let _ = std::fs::create_dir_all(&dir);
+        dir.push("vault.knob");
+        return dir;
+    }
+
+    // En Linux/mac usa ~/.knob/vault.knob
+    if let Some(mut dir) = std::env::var_os("HOME").map(PathBuf::from) {
+        dir.push(".knob");
+        let _ = std::fs::create_dir_all(&dir);
+        dir.push("vault.knob");
+        return dir;
+    }
+
+    // Último recurso: carpeta actual
+    PathBuf::from("vault.knob")
+}
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions::default();
@@ -25,25 +45,27 @@ struct KnobApp {
 }
 
 impl KnobApp {
-    fn load() -> Self {
-        let vault = Vault::load(VAULT_PATH).unwrap_or_default();
+      fn load() -> Self {
+        let path = vault_path();
+        let vault = Vault::load(&path).unwrap_or_default();
         Self {
             vault,
             selected: None,
             title_input: String::new(),
             body_input: String::new(),
             search: String::new(),
-            status: "Listo".to_string(),
+            status: format!("Archivo: {}", path.display()),
         }
     }
 
     fn save_vault(&mut self) {
-        match self.vault.save(VAULT_PATH) {
+        let path = vault_path();
+        match self.vault.save(&path) {
             Ok(()) => self.status = "Guardado".to_string(),
-            Err(e) => self.status = format!("Error al guardar: {e}"),
+            Err(e) => self.status = format!("Error al guardar en {}: {e}", path.display()),
         }
     }
-
+    
     fn new_note(&mut self) {
         let id = SystemTime::now()
             .duration_since(UNIX_EPOCH)
