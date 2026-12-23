@@ -1,56 +1,158 @@
-use std::env;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use eframe::egui;
 use noteapp_core::document::Document;
 use noteapp_core::vault::Vault;
 
-fn main() {
-    let mut args = env::args().skip(1);
-    let command = args.next().unwrap_or_else(|| "help".to_string());
-    let vault_path = "vault.knob";
+const VAULT_PATH: &str = "vault.knob";
 
-    let mut vault = match Vault::load(vault_path) {
-        Ok(v) => v,
-        Err(_) => Vault::default(),
-    };
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions::default();
+    eframe::run_native(
+        "Knob",
+        options,
+        Box::new(|_cc| Ok(Box::new(KnobApp::load()))),
+    )
+}
 
-    match command.as_str() {
-        "new" => {
-            let title = args.next().unwrap_or_else(|| "Sin título".to_string());
-            let body = args.collect::<Vec<_>>().join(" ");
+struct KnobApp {
+    vault: Vault,
+    selected: Option<usize>, // índice de la nota seleccionada en la lista
+    title_input: String,
+    body_input: String,
+    search: String,
+    status: String,
+}
 
-            let id = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos() as u64;
-
-            vault.add(Document::new(id, title, body));
-            vault.save(vault_path).expect("no se pudo guardar");
-            println!("Nota creada con id {id}");
+impl KnobApp {
+    fn load() -> Self {
+        let vault = Vault::load(VAULT_PATH).unwrap_or_default();
+        Self {
+            vault,
+            selected: None,
+            title_input: String::new(),
+            body_input: String::new(),
+            search: String::new(),
+            status: "Listo".to_string(),
         }
+    }
 
-        "list" => {
-            if vault.documents.is_empty() {
-                println!("No hay notas todavía.");
-            } else {
-                for doc in &vault.documents {
-                    println!("[{}] {}", doc.id, doc.title);
+    fn save_vault(&mut self) {
+        match self.vault.save(VAULT_PATH) {
+            Ok(()) => self.status = "Guardado".to_string(),
+            Err(e) => self.status = format!("Error al guardar: {e}"),
+        }
+    }
+
+    fn new_note(&mut self) {
+        let id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+
+        let doc = Document::new(id, "Nueva nota", "");
+        self.vault.add(doc);
+        self.selected = Some(self.vault.documents.len() - 1);
+        self.sync_inputs_from_selected();
+        self.save_vault();
+    }
+
+    fn sync_inputs_from_selected(&mut self) {
+        if let Some(i) = self.selected {
+            if let Some(doc) = self.vault.documents.get(i) {
+                self.title_input = doc.title.clone();
+                self.body_input = doc.body.clone();
+                return;
+            }
+        }
+        self.title_input.clear();
+        self.body_input.clear();
+    }
+
+    fn apply_inputs_to_selected(&mut self) {
+        if let Some(i) = self.selected {
+            if let Some(doc) = self.vault.documents.get_mut(i) {
+                doc.title = self.title_input.clone();
+                doc.body = self.body_input.clone();
+            }
+        }
+    }
+}
+
+impl eframe::App for KnobApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Barra superior: acciones
+        egui::TopBottomPanel::top("top").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("Knob");
+                if ui.button("Nueva nota").clicked() {
+                    self.new_note();
                 }
-            }
-        }
+                if ui.button("Guardar").clicked() {
+                    self.apply_inputs_to_selected();
+                    self.save_vault();
+                }
+                ui.label(&self.status);
+            });
 
-        "find" => {
-            let query = args.collect::<Vec<_>>().join(" ");
-            for doc in vault.search(&query) {
-                println!("[{}] {}\n{}", doc.id, doc.title, doc.body);
-            }
-        }
+            ui.horizontal(|ui| {
+                ui.label("Buscar:");
+                ui.text_edit_singleline(&mut self.search);
+            });
+        });
 
-        "help" | _ => {
-            println!("Uso:");
-            println!("  cargo run -p noteapp -- new \"Título\" \"Cuerpo de la nota\"");
-            println!("  cargo run -p noteapp -- list");
-            println!("  cargo run -p noteapp -- find texto");
-        }
+        // Panel izquierdo: lista de notas
+        egui::SidePanel::left("notes")
+            .resizable(true)
+            .default_width(220.0)
+            .show(ctx, |ui| {
+                ui.heading("Notas");
+
+                let mut clicked: Option<usize> = None;
+                for (i, doc) in self.vault.documents.iter().enumerate() {
+                    if !self.search.is_empty() && !doc.matches(&self.search) {
+                        continue;
+                    }
+
+                    let label = if doc.title.is_empty() {
+                        "(sin título)".to_string()
+                    } else {
+                        doc.title.clone()
+                    };
+
+                    if ui
+                        .selectable_label(self.selected == Some(i), label)
+                        .clicked()
+                    {
+                        clicked = Some(i);
+                    }
+                }
+
+                // Si el usuario hace clic en otra nota, guardamos los cambios en memoria
+                // de la nota actual y luego cambiamos la selección.
+                if let Some(i) = clicked {
+                    self.apply_inputs_to_selected();
+                    self.selected = Some(i);
+                    self.sync_inputs_from_selected();
+                }
+            });
+
+        // Panel central: editor
+        egui::CentralPanel::default().show(ctx, |ui| {
+            if self.selected.is_some() {
+                ui.label("Título");
+                ui.text_edit_singleline(&mut self.title_input);
+
+                ui.add_space(8.0);
+                ui.label("Contenido");
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.body_input)
+                        .desired_rows(20)
+                        .desired_width(f32::INFINITY),
+                );
+            } else {
+                ui.label("Crea una nota o selecciona una de la lista.");
+            }
+        });
     }
 }
