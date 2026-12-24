@@ -1,11 +1,13 @@
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
+
+use serde::{Deserialize, Serialize};
 
 use crate::document::Document;
 
-/// Un nodo del árbol: o es una carpeta (con hijos) o es una nota.
-#[derive(Debug, Clone)]
+/// Un nodo del árbol: carpeta (con hijos) o nota.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Node {
     Folder {
         name: String,
@@ -30,29 +32,43 @@ impl Node {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Vault {
     pub root: Vec<Node>,
 }
 
 impl Vault {
-    pub fn add_to_root(&mut self, node: Node) {
-        self.root.push(node);
-    }
-
-    /// Añade un nodo dentro de la carpeta cuya ruta es `path`.
-    /// `path` es una lista de nombres de carpetas, p. ej. ["Proyectos", "Rust"].
-    pub fn add_at(&mut self, path: &[&str], node: Node) -> io::Result<()> {
-        let target = Self::find_folder_mut(&mut self.root, path)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "carpeta no encontrada"))?;
-        target.push(node);
+    /// Añade un nodo en la raíz o dentro de la carpeta indicada por `path`.
+    pub fn add_at(&mut self, path: &[String], node: Node) -> io::Result<()> {
+        let children = Self::find_folder_mut(&mut self.root, path).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "carpeta no encontrada")
+        })?;
+        children.push(node);
         Ok(())
     }
 
-    /// Busca una carpeta anidada y devuelve sus hijos mudables.
-    fn find_folder_mut(nodes: &mut [Node], path: &[&str]) -> Option<&mut Vec<Node>> {
-        let (first, rest) = path.split_first()?;
+    /// Crea una carpeta (si no existe) en `path`, o en la raíz si `path` está vacío.
+    pub fn create_folder(&mut self, path: &[String], name: &str) -> io::Result<()> {
+        if name.trim().is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "nombre vacío"));
+        }
+        let children = Self::find_folder_mut(&mut self.root, path).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "carpeta padre no encontrada")
+        })?;
 
+        if children.iter().any(|n| n.name() == name) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "ya existe una carpeta o nota con ese nombre",
+            ));
+        }
+
+        children.push(Node::folder(name));
+        Ok(())
+    }
+
+    fn find_folder_mut(nodes: &mut [Node], path: &[String]) -> Option<&mut Vec<Node>> {
+        let (first, rest) = path.split_first()?;
         for node in nodes {
             if let Node::Folder { name, children } = node {
                 if name == first {
@@ -67,7 +83,6 @@ impl Vault {
         None
     }
 
-    /// Todas las notas del árbol, sin importar la carpeta.
     pub fn all_documents(&self) -> Vec<&Document> {
         fn collect<'a>(nodes: &'a [Node], out: &mut Vec<&'a Document>) {
             for node in nodes {
@@ -77,107 +92,21 @@ impl Vault {
                 }
             }
         }
-
         let mut out = Vec::new();
         collect(&self.root, &mut out);
         out
     }
 
-    /// Guardado simple en texto, una línea por nodo:
-    ///   F|ruta|a|la|carpeta
-    ///   N|id|título|cuerpo|tag1,tag2|ruta|a|la|carpeta
+    /// Guarda todo el árbol como JSON (soporta saltos de línea y `|` sin problema).
     pub fn save(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        let mut file = fs::File::create(path)?;
-
-        fn write_nodes(
-            file: &mut fs::File,
-            nodes: &[Node],
-            folder_path: &[&str],
-        ) -> io::Result<()> {
-            for node in nodes {
-                match node {
-                    Node::Folder { name, children } => {
-                        let mut full = folder_path.to_vec();
-                        full.push(name);
-                        writeln!(file, "F|{}", full.join("/"))?;
-                        write_nodes(file, children, &full)?;
-                    }
-                    Node::Note(doc) => {
-                        let tags = doc.tags.join(",");
-                        writeln!(
-                            file,
-                            "N|{}|{}|{}|{}|{}",
-                            doc.id,
-                            doc.title,
-                            doc.body,
-                            tags,
-                            folder_path.join("/")
-                        )?;
-                    }
-                }
-            }
-            Ok(())
-        }
-
-        write_nodes(&mut file, &self.root, &[])
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        fs::write(path, json)
     }
 
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
         let text = fs::read_to_string(path)?;
-        let mut vault = Vault::default();
-
-        for line in text.lines() {
-            let mut parts = line.splitn(6, '|');
-
-            match parts.next() {
-                Some("F") => {
-                    if let Some(full_path) = parts.next() {
-                        let names: Vec<&str> = full_path.split('/').collect();
-                        ensure_folder(&mut vault.root, &names);
-                    }
-                }
-                Some("N") => {
-                    let id = parts.next().and_then(|p| p.parse().ok());
-                    let title = parts.next().unwrap_or("").to_string();
-                    // El cuerpo puede tener '|' así que juntamos el resto y lo separamos al revés
-                    let rest = parts.next().unwrap_or("").to_string();
-                    // ... simplificación: ver nota abajo
-                    if let Some(id) = id {
-                        let doc = Document {
-                            id,
-                            title,
-                            body: rest,
-                            tags: Vec::new(),
-                        };
-                        let folder_path: Vec<&str> = parts.next().unwrap_or("").split('/').collect();
-                        let folder_path: Vec<&str> =
-                            folder_path.into_iter().filter(|s| !s.is_empty()).collect();
-                        let _ = vault.add_at(&folder_path, Node::Note(doc));
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        Ok(vault)
-    }
-}
-
-fn ensure_folder(nodes: &mut Vec<Node>, path: &[&str]) {
-    let (first, rest) = match path.split_first() {
-        Some(p) => p,
-        None => return,
-    };
-
-    let idx = nodes
-        .iter()
-        .position(|n| matches!(n, Node::Folder { name, .. } if name == first))
-        .unwrap_or_else(|| {
-            nodes.push(Node::folder(*first));
-            nodes.len() - 1
-        });
-
-    if let Node::Folder { children, .. } = &mut nodes[idx] {
-        ensure_folder(children, rest);
+        serde_json::from_str(&text)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 }
