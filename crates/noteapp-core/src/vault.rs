@@ -67,7 +67,7 @@ impl Vault {
         Ok(())
     }
 
-    fn find_folder_mut(nodes: &mut [Node], path: &[String]) -> Option<&mut Vec<Node>> {
+     fn find_folder_mut<'a>(nodes: &'a mut [Node], path: &[String]) -> Option<&'a mut Vec<Node>> {
         let (first, rest) = path.split_first()?;
         for node in nodes {
             if let Node::Folder { name, children } = node {
