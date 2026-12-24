@@ -179,7 +179,7 @@ impl KnobApp {
         items
     }
 
-    fn find_folder_ref(nodes: &[Node], path: &[String]) -> Option<&[Node]> {
+       fn find_folder_ref<'a>(nodes: &'a [Node], path: &[String]) -> Option<&'a [Node]> {
         let (first, rest) = path.split_first()?;
         for node in nodes {
             if let Node::Folder { name, children } = node {
